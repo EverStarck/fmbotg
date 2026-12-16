@@ -2,7 +2,6 @@
 PlayService.GetCurrentStreak), kept free of I/O so it can be tested directly."""
 
 import random
-from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Iterable
@@ -121,43 +120,77 @@ class DayOverview:
     top_track: tuple[str, str, int] | None  # (track, artist, plays)
 
 
-def _top(counter: Counter, names: dict) -> tuple | None:
-    if not counter:
+def _top(counts: dict, names: dict) -> tuple | None:
+    if not counts:
         return None
-    key, count = min(counter.items(), key=lambda kv: (-kv[1], kv[0]))
+    key, count = min(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     return (*names[key], count)
 
 
 def overview(plays: Iterable[Play], tz: tzinfo) -> list[DayOverview]:
     """Per local day: playcount and the most played artist, album and track. Newest day first."""
-    days: dict[date, dict] = {}
+    days: dict[date, list] = {}
+    cached_start = 0
+    cached_end = 0
+    cached_bucket: list | None = None
+    fromtimestamp = datetime.fromtimestamp
+
     for play in plays:
-        if play.played_at is None:
+        ts = play.played_at
+        if ts is None:
             continue
-        day = datetime.fromtimestamp(play.played_at, tz).date()
-        bucket = days.setdefault(day, {"n": 0, "a": Counter(), "b": Counter(), "t": Counter(), "names": {}})
-        bucket["n"] += 1
-        akey = name_key(play.artist)
-        bucket["a"][akey] += 1
-        bucket["names"].setdefault(("a", akey), (play.artist,))
-        if play.album:
-            bkey = (akey, name_key(play.album))
-            bucket["b"][bkey] += 1
-            bucket["names"].setdefault(("b", bkey), (play.album, play.artist))
-        tkey = (akey, name_key(play.track))
-        bucket["t"][tkey] += 1
-        bucket["names"].setdefault(("t", tkey), (play.track, play.artist))
+        if cached_start <= ts < cached_end:
+            bucket = cached_bucket
+        else:
+            day = fromtimestamp(ts, tz).date()
+            next_day = day + timedelta(days=1)
+            cached_start = int(datetime(day.year, day.month, day.day, tzinfo=tz).timestamp())
+            cached_end = int(datetime(next_day.year, next_day.month, next_day.day, tzinfo=tz).timestamp())
+            bucket = days.get(day)
+            if bucket is None:
+                # [count, a_counts, a_names, b_counts, b_names, t_counts, t_names]
+                bucket = [0, {}, {}, {}, {}, {}, {}]
+                days[day] = bucket
+            cached_bucket = bucket
+
+        bucket[0] += 1
+        artist = play.artist
+        akey = artist.strip().lower()[:512]
+        a_counts, a_names = bucket[1], bucket[2]
+        if akey in a_counts:
+            a_counts[akey] += 1
+        else:
+            a_counts[akey] = 1
+            a_names[akey] = (artist,)
+
+        album = play.album
+        if album:
+            bkey = (akey, album.strip().lower()[:512])
+            b_counts, b_names = bucket[3], bucket[4]
+            if bkey in b_counts:
+                b_counts[bkey] += 1
+            else:
+                b_counts[bkey] = 1
+                b_names[bkey] = (album, artist)
+
+        track = play.track
+        tkey = (akey, track.strip().lower()[:512])
+        t_counts, t_names = bucket[5], bucket[6]
+        if tkey in t_counts:
+            t_counts[tkey] += 1
+        else:
+            t_counts[tkey] = 1
+            t_names[tkey] = (track, artist)
 
     result = []
     for day in sorted(days, reverse=True):
-        b = days[day]
-        names = b["names"]
+        n, a_c, a_n, b_c, b_n, t_c, t_n = days[day]
         result.append(DayOverview(
             day=day,
-            plays=b["n"],
-            top_artist=_top(b["a"], {k: names[("a", k)] for k in b["a"]}),
-            top_album=_top(b["b"], {k: names[("b", k)] for k in b["b"]}),
-            top_track=_top(b["t"], {k: names[("t", k)] for k in b["t"]}),
+            plays=n,
+            top_artist=_top(a_c, a_n),
+            top_album=_top(b_c, b_n),
+            top_track=_top(t_c, t_n),
         ))
     return result
 

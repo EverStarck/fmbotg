@@ -251,3 +251,45 @@ async def test_switching_account_during_an_import_keeps_none_of_the_old_plays(tm
     assert await db.play_count(user.id) == 0 and fresh.indexed_at is None and fresh.lastfm_username == "bob"
     await lastfm.close()
     await db.close()
+
+
+async def test_rollups_stay_consistent_across_incremental_batches_and_resets(tmp_path):
+    from fmbotg.db import PlayRow
+    from fmbotg.periods import ALL_TIME_END
+
+    db = Database(f"sqlite+aiosqlite:///{tmp_path / 'rollup.db'}")
+    await db.create_schema()
+    alice = await db.link_lastfm(1, "alice", "sk")
+    bob = await db.link_lastfm(2, "bob", "sk")
+
+    # Out-of-order timestamps, mixed capitalization, albumless play
+    await db.insert_plays(alice.id, [
+        PlayRow(500, "radiohead", "Kid A", "Everything"),
+        PlayRow(200, "Radiohead", None, "Creep"),
+    ])
+    await db.insert_plays(alice.id, [
+        PlayRow(100, "Radiohead", "kid a", "everything"),
+        PlayRow(600, "Björk", "Homogenic", "Jóga"),
+    ])
+    await db.insert_plays(bob.id, [PlayRow(300, "Radiohead", "Kid A", "Everything")])
+
+    assert await db.play_count(alice.id) == 4
+    assert await db.subject_stats(alice.id, "artist", ("RADIOHEAD",)) == (3, 100, 500)
+    assert await db.subject_stats(alice.id, "album", ("radiohead", "KID A")) == (2, 100, 500)
+    assert await db.subject_stats(alice.id, "track", ("radiohead", "EVERYTHING")) == (2, 100, 500)
+    assert await db.subject_stats(alice.id, "artist", ("missing",)) == (0, None, None)
+    assert await db.subject_stats(alice.id, "artist", ("radiohead",), 150, 550) == (2, 200, 500)
+
+    top_albums = await db.top_from_plays(alice.id, "albums", 0, ALL_TIME_END)
+    assert [(r.name.lower(), r.playcount) for r in top_albums] == [("kid a", 2), ("homogenic", 1)]
+    assert await db.group_top([alice.id, bob.id], "artists", 0, ALL_TIME_END) == [
+        ("radiohead", None, 4, 2), ("Björk", None, 1, 1),
+    ]
+    assert (await db.bot_stats())["plays"] == 5
+
+    await db.begin_full_index(alice.id)
+    assert await db.play_count(alice.id) == 0
+    assert await db.subject_stats(alice.id, "artist", ("Radiohead",)) == (0, None, None)
+    assert await db.top_from_plays(alice.id, "artists", 0, ALL_TIME_END) == []
+    assert (await db.bot_stats())["plays"] == 1
+    await db.close()

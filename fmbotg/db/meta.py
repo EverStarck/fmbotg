@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..domain import utcnow
 from ..names import name_key
-from .models import AlbumMeta, ArtistMeta, CensoredMusic, ChatMember, Crown, TrackMeta, User, UserPlay
+from .models import AlbumMeta, ArtistMeta, CensoredMusic, ChatMember, Crown, TrackMeta, User, UserPlayTotal
 from ._base import _Base, _only
 
 
@@ -106,16 +106,17 @@ class MetaQueries(_Base):
                 await session.rollback()
 
     async def bot_stats(self) -> dict[str, int]:
+        stmt = select(
+            select(func.count()).select_from(User).scalar_subquery(),
+            select(func.count()).where(User.lastfm_username.is_not(None)).scalar_subquery(),
+            select(func.count()).where(User.indexed_at.is_not(None)).scalar_subquery(),
+            select(func.coalesce(func.sum(UserPlayTotal.playcount), 0)).scalar_subquery(),
+            select(func.count(ChatMember.chat_id.distinct())).scalar_subquery(),
+            select(func.count()).where(Crown.active.is_(True)).scalar_subquery(),
+            select(func.count()).select_from(ArtistMeta).scalar_subquery(),
+            select(func.count()).select_from(TrackMeta).scalar_subquery(),
+        )
         async with self.sessions() as session:
-            async def count(stmt) -> int:
-                return await session.scalar(stmt) or 0
-            return {
-                "users": await count(select(func.count()).select_from(User)),
-                "linked": await count(select(func.count()).where(User.lastfm_username.is_not(None))),
-                "imported": await count(select(func.count()).where(User.indexed_at.is_not(None))),
-                "plays": await count(select(func.count()).select_from(UserPlay)),
-                "groups": await count(select(func.count(ChatMember.chat_id.distinct()))),
-                "crowns": await count(select(func.count()).where(Crown.active.is_(True))),
-                "artists cached": await count(select(func.count()).select_from(ArtistMeta)),
-                "tracks cached": await count(select(func.count()).select_from(TrackMeta)),
-            }
+            row = (await session.execute(stmt)).one()
+        keys = ("users", "linked", "imported", "plays", "groups", "crowns", "artists cached", "tracks cached")
+        return {k: int(v or 0) for k, v in zip(keys, row)}

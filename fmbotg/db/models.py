@@ -216,6 +216,7 @@ class UserPlay(Base):
     __tablename__ = "user_plays"
     __table_args__ = (
         Index("ix_user_plays_user_time", "user_id", "played_at"),
+        Index("ix_user_plays_user_artist_time", "user_id", "artist_key", "played_at"),
         Index("ix_user_plays_artist_user", "artist_key", "user_id"),
         Index("ix_user_plays_album", "artist_key", "album_key", "user_id"),
         Index("ix_user_plays_track", "artist_key", "track_key", "user_id"),
@@ -248,3 +249,72 @@ class SavedStreak(Base):
     track_count: Mapped[int] = mapped_column(Integer)
     started: Mapped[int] = mapped_column(BigInteger)
     ended: Mapped[int] = mapped_column(BigInteger)
+
+
+class UserPlayTotal(Base):
+    """Per-user play total and timestamp bounds, maintained alongside user_plays."""
+
+    __tablename__ = "user_play_totals"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    playcount: Mapped[int] = mapped_column(Integer)
+    min_played_at: Mapped[int] = mapped_column(BigInteger)
+    max_played_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class UserArtist(Base):
+    """Per-user all-time artist rollup, maintained alongside user_plays."""
+
+    __tablename__ = "user_artists"
+    __table_args__ = (
+        Index("ix_user_artists_top", "user_id", "playcount", "artist"),
+        Index("ix_user_artists_first", "user_id", "first_played_at", "playcount", "artist"),
+        Index("ix_user_artists_key", "artist_key", "user_id", "playcount", "artist"),
+    )
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    artist_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    artist: Mapped[str] = mapped_column(String(512))
+    playcount: Mapped[int] = mapped_column(Integer)
+    first_played_at: Mapped[int] = mapped_column(BigInteger)
+    last_played_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class UserAlbum(Base):
+    """Per-user all-time album rollup, maintained alongside user_plays."""
+
+    __tablename__ = "user_albums"
+    __table_args__ = (
+        Index("ix_user_albums_top", "user_id", "playcount", "album", "artist"),
+        Index("ix_user_albums_artist_top", "user_id", "artist_key", "playcount", "album", "artist"),
+        Index("ix_user_albums_key", "artist_key", "album_key", "user_id", "playcount", "artist", "album"),
+    )
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    artist_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    album_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    artist: Mapped[str] = mapped_column(String(512))
+    album: Mapped[str] = mapped_column(String(512))
+    playcount: Mapped[int] = mapped_column(Integer)
+    first_played_at: Mapped[int] = mapped_column(BigInteger)
+    last_played_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class UserTrack(Base):
+    """Per-user all-time track rollup, maintained alongside user_plays."""
+
+    __tablename__ = "user_tracks"
+    __table_args__ = (
+        Index("ix_user_tracks_top", "user_id", "playcount", "track", "artist"),
+        Index("ix_user_tracks_artist_top", "user_id", "artist_key", "playcount", "track", "artist"),
+        Index("ix_user_tracks_key", "artist_key", "track_key", "user_id", "playcount", "artist", "track"),
+    )
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    artist_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    track_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    artist: Mapped[str] = mapped_column(String(512))
+    track: Mapped[str] = mapped_column(String(512))
+    playcount: Mapped[int] = mapped_column(Integer)
+    first_played_at: Mapped[int] = mapped_column(BigInteger)
+    last_played_at: Mapped[int] = mapped_column(BigInteger)

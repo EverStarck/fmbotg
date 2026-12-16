@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..domain import utcnow
 from ..names import name_key
-from .models import Crown, User, UserPlay
+from .models import Crown, User, UserArtist
 from ._base import _Base
 
 
@@ -87,12 +87,8 @@ class CrownQueries(_Base):
         """(artist, user id, plays) for every artist someone has at least `threshold` plays of."""
         if not user_ids:
             return []
-        plays = func.count().label("plays")
-        stmt = (
-            select(func.max(UserPlay.artist), UserPlay.user_id, plays)
-            .where(UserPlay.user_id.in_(user_ids))
-            .group_by(UserPlay.artist_key, UserPlay.user_id)
-            .having(plays >= threshold)
+        stmt = select(UserArtist.artist, UserArtist.user_id, UserArtist.playcount).where(
+            UserArtist.user_id.in_(user_ids), UserArtist.playcount >= threshold
         )
         async with self.sessions() as session:
             return [(artist, user_id, count) for artist, user_id, count in await session.execute(stmt)]

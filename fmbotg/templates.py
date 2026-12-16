@@ -7,7 +7,7 @@ title, description and footer have a Telegram equivalent (bold, plain, italic); 
 
 import asyncio
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Awaitable, Callable
 
@@ -38,6 +38,15 @@ class TemplateContext:
     total: int
     lastfm: LastFmClient
     db: Database
+    use_index: bool = True
+    _stats_cache: dict[str, tuple[int, int | None, int | None]] = field(default_factory=dict, repr=False)
+
+    async def all_time_stats(self, kind: str) -> tuple[int, int | None, int | None]:
+        cached = self._stats_cache.get(kind)
+        if cached is None:
+            cached = await self.db.subject_stats(self.target.user_id, kind, _subject(self, kind))
+            self._stats_cache[kind] = cached
+        return cached
 
 
 Resolver = Callable[[TemplateContext], Awaitable[str]]
@@ -89,6 +98,13 @@ for _kind in ("artist", "album", "track"):
         async def plays(ctx: TemplateContext) -> str:
             if kind == "album" and not ctx.current.album:
                 return ""
+            if ctx.use_index and ctx.target.indexed and ctx.target.user_id is not None and ctx.db is not None:
+                count, _, last_ts = await ctx.all_time_stats(kind)
+                if not ctx.current.now_playing and ctx.current.timestamp and (
+                    last_ts is None or ctx.current.timestamp > last_ts
+                ):
+                    count += 1
+                return num(count)
             return num(await ctx.lastfm.user_playcount(kind, _subject(ctx, kind), ctx.target.lastfm_username))
 
         async def plays_in(ctx: TemplateContext, period) -> str:
@@ -101,7 +117,7 @@ for _kind in ("artist", "album", "track"):
         async def first_last(ctx: TemplateContext, which: int) -> str:
             if not ctx.target.indexed or (kind == "album" and not ctx.current.album):
                 return ""
-            stats = await ctx.db.subject_stats(ctx.target.user_id, kind, _subject(ctx, kind))
+            stats = await ctx.all_time_stats(kind)
             ts = stats[which]
             return f"{datetime.fromtimestamp(ts, ctx.target.tz):%d %B %Y}" if ts else ""
 

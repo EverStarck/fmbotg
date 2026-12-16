@@ -34,9 +34,14 @@ class Tile:
 def _fit(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, width: int) -> str:
     if draw.textlength(text, font=font) <= width:
         return text
-    while text and draw.textlength(text + "…", font=font) > width:
-        text = text[:-1]
-    return text + "…"
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if draw.textlength(text[:mid] + "…", font=font) <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo] + "…"
 
 
 # Pillow has no per-glyph fallback, so pick one font that covers as much music metadata as possible:
@@ -85,7 +90,8 @@ def render(tiles: list[Tile], cols: int, rows: int, titles: bool = True) -> byte
         cover = None
         if tile.image:
             try:
-                cover = Image.open(io.BytesIO(tile.image)).convert("RGB").resize((TILE, TILE))
+                img = Image.open(io.BytesIO(tile.image)).convert("RGB")
+                cover = img if img.size == (TILE, TILE) else img.resize((TILE, TILE), Image.Resampling.BILINEAR)
             except Exception:
                 cover = None
         if cover is not None:
@@ -164,7 +170,7 @@ def render_receipt(username: str, period_label: str, date_text: str, items: list
     centered(y + 28, "last.fm/user/" + username, small, FAINT)
 
     out = io.BytesIO()
-    image.save(out, format="PNG")
+    image.save(out, format="PNG", compress_level=1)
     return out.getvalue()
 
 
@@ -178,19 +184,18 @@ def _mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[in
     return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
-def render_iceberg(username: str, period_label: str, sections: list[tuple[str, list[str]]]) -> bytes:
-    """Ten depth bands, best known at the tip. `sections` is (label, artist names) from the top down."""
+@lru_cache(maxsize=1)
+def _iceberg_base() -> Image.Image:
     width, height = ICEBERG_WIDTH, ICEBERG_HEIGHT
-    canvas = Image.new("RGB", (width, height))
-    draw = ImageDraw.Draw(canvas, "RGBA")
-
-    # Sky above the waterline, then water getting darker with depth
-    for y in range(height):
-        if y < WATERLINE:
-            color = _mix((196, 228, 247), (230, 244, 252), y / WATERLINE)
-        else:
-            color = _mix((38, 120, 178), (0, 18, 44), (y - WATERLINE) / (height - WATERLINE))
-        draw.line((0, y, width, y), fill=color)
+    # Build 1px-wide vertical gradient and stretch horizontally in C
+    strip = Image.new("RGB", (1, height))
+    strip.putdata([
+        _mix((196, 228, 247), (230, 244, 252), y / WATERLINE)
+        if y < WATERLINE
+        else _mix((38, 120, 178), (0, 18, 44), (y - WATERLINE) / (height - WATERLINE))
+        for y in range(height)
+    ])
+    canvas = strip.resize((width, height), Image.Resampling.NEAREST)
 
     # The berg: a narrow tip above water, widening below. Above water it's white; below, a lighter
     # version of the water around it, so it fades with depth like a real one.
@@ -203,8 +208,15 @@ def render_iceberg(username: str, period_label: str, sections: list[tuple[str, l
     berg = Image.blend(canvas, Image.new("RGB", (width, height), (255, 255, 255)), 0.32)
     berg.paste((240, 248, 253), (0, 0, width, WATERLINE))
     canvas.paste(berg, (0, 0), mask)
-    draw = ImageDraw.Draw(canvas, "RGBA")
-    draw.line((0, WATERLINE, width, WATERLINE), fill=(255, 255, 255, 180), width=3)
+    ImageDraw.Draw(canvas, "RGBA").line((0, WATERLINE, width, WATERLINE), fill=(255, 255, 255, 180), width=3)
+    return canvas
+
+
+def render_iceberg(username: str, period_label: str, sections: list[tuple[str, list[str]]]) -> bytes:
+    """Ten depth bands, best known at the tip. `sections` is (label, artist names) from the top down."""
+    width, height = ICEBERG_WIDTH, ICEBERG_HEIGHT
+    canvas = _iceberg_base().copy()
+    draw = ImageDraw.Draw(canvas)
 
     title_font, label_font, name_font = _load_font(54), _load_font(22), _load_font(30)
     draw.text((40, 30), _fit(draw, f"{username}'s iceberg", title_font, width - 80), font=title_font, fill=(20, 30, 45))
@@ -238,5 +250,5 @@ def render_iceberg(username: str, period_label: str, sections: list[tuple[str, l
             y += line_height
 
     out = io.BytesIO()
-    canvas.save(out, format="PNG", optimize=True)
+    canvas.save(out, format="JPEG", quality=90)
     return out.getvalue()

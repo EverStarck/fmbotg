@@ -69,7 +69,7 @@ async def iceberg(message: Message, command: CommandObject, db: Database, stats:
     if lookup.pending:
         caption += (f"\n<i>Still looking up {plural(lookup.pending, 'artist')}; run it again in a minute "
                     "for the full picture.</i>")
-    await message.reply_photo(BufferedInputFile(image, "iceberg.png"), caption=caption)
+    await message.reply_photo(BufferedInputFile(image, "iceberg.jpg"), caption=caption)
 
 
 # --- listening time --------------------------------------------------------------------------

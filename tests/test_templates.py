@@ -39,3 +39,53 @@ def test_unknown_variables_are_reported():
 def test_billboard_rank_markers():
     assert [rank_change(1, None), rank_change(1, 0), rank_change(2, 5), rank_change(4, 1), rank_change(3, 3)] == \
         ["", " 🆕", " ▲3", " ▼3", " ＝"]
+
+
+async def test_fm_uses_local_rollups_for_indexed_users_and_adjusts_new_scrobble(tmp_path):
+    from types import SimpleNamespace
+
+    from fmbotg.db import Database, PlayRow
+    from fmbotg.handlers.play import now_playing
+    from fmbotg.indexer import Indexer
+    from fmbotg.moderation import Moderation
+
+    db = Database(f"sqlite+aiosqlite:///{tmp_path / 'fm.db'}")
+    await db.create_schema()
+    user = await db.link_lastfm(10, "alice", "sk")
+    await db.insert_plays(user.id, [
+        PlayRow(100, "Radiohead", "Kid A", "Idioteque"),
+        PlayRow(200, "Radiohead", "Kid A", "Everything"),
+    ])
+    await db.finish_index(user.id, 200, full=True)
+
+    calls = []
+
+    def api(request: httpx.Request) -> httpx.Response:
+        method = request.url.params["method"]
+        calls.append(method)
+        assert method == "user.getRecentTracks", f"unexpected live call: {method}"
+        return httpx.Response(200, json={"recenttracks": {
+            "@attr": {"total": "3", "page": "1", "totalPages": "1"},
+            "track": [{
+                "name": "Idioteque", "artist": {"#text": "Radiohead"}, "album": {"#text": "Kid A"},
+                "url": "https://x", "image": [], "date": {"uts": "300"}, "loved": "0",
+            }],
+        }})
+
+    lastfm = LastFmClient("k", "s", http=httpx.AsyncClient(transport=httpx.MockTransport(api)))
+    replies = []
+
+    class Msg:
+        chat = SimpleNamespace(id=-1, type="private")
+        from_user = SimpleNamespace(id=10, full_name="Alice", username="alice")
+        reply_to_message = None
+
+        async def reply(self, text, **kw):
+            replies.append(text)
+
+    await now_playing(Msg(), SimpleNamespace(args=None), lastfm, db, Moderation(db, set()), Indexer(db, lastfm))
+    # Only 1 Last.fm call (recent_tracks); track (1+1=2) and artist (2+1=3) include the new ts=300 scrobble
+    assert calls == ["user.getRecentTracks"]
+    assert "2 plays" in replies[0] and "3 artist scrobbles" in replies[0]
+    await lastfm.close()
+    await db.close()
